@@ -37,9 +37,9 @@ constexpr bool kNewestAtBottom = true;   // false: newest at top, scrolls down
 static const uint16_t kHops[] = {128, 256, 512};
 static const int kDbRanges[] = {40, 60, 80};
 
-static int range = 4;     // "200mV/div": about 1.6 Vpp full scale
+static int range = 0;     // most sensitive, "10mV/div": about 0.10 Vpp full scale
 static bool acCoupled = true;
-static int topDb = -10;   // dBFS at the top of the colour scale
+static int topDb = -50;   // dBFS at the top of the colour scale
 static int dbRangeIdx = 1;
 static int hopIdx = 1;
 static bool paused = false;
@@ -81,9 +81,9 @@ static void drawAxis() {
 
 static void drawStatus() {
   char s[48];
-  const uint32_t mv = board::fullScaleMvPP(range);
-  snprintf(s, sizeof(s), "In %lu.%luVpp %s  top%+ddB  rng%ddB   ", (unsigned long)(mv / 1000),
-           (unsigned long)(mv % 1000 / 100), acCoupled ? "AC" : "DC", topDb, kDbRanges[dbRangeIdx]);
+  const uint32_t cv = (board::fullScaleMvPP(range) + 5) / 10;  // centivolts, rounded
+  snprintf(s, sizeof(s), "In %lu.%02luVpp %s  top%+ddB  rng%ddB   ", (unsigned long)(cv / 100),
+           (unsigned long)(cv % 100), acCoupled ? "AC" : "DC", topDb, kDbRanges[dbRangeIdx]);
   text(0, 1, s);
   const uint16_t hop = kHops[hopIdx];
   snprintf(s, sizeof(s), "hop%u %2dfps cpu%2d%% drop%lu %s      ", hop, fps, loadPct,

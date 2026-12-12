@@ -18,9 +18,9 @@ oscilloscope (CH32F103R8, an STM32F103-compatible Cortex-M3).
 
 | Button | What it does |
 |---|---|
-| **UP** | More input gain: switches to a more sensitive range, down to 10mV/div (0.1 Vpp full scale) |
+| **UP** | More input gain: switches to a more sensitive range, down to 10mV/div (0.10 Vpp full scale; the power-up default) |
 | **DOWN** | Less input gain: switches to a less sensitive range, up to 20V/div |
-| **LEFT** | Brighter picture: lowers the top of the colour scale by 5 dB, down to −60 dBFS |
+| **LEFT** | Brighter picture: lowers the top of the colour scale by 5 dB, down to −60 dBFS (power-up default −50) |
 | **RIGHT** | Darker picture: raises the top of the colour scale by 5 dB, up to +20 dBFS |
 | **MODE** | Cycles the displayed dynamic range: 40 → 60 → 80 dB (default 60). Wider shows fainter detail; narrower gives more contrast |
 | **OK** | Switches AC/DC input coupling (default AC, which blocks the mic module's DC bias) |
@@ -32,7 +32,7 @@ UP, DOWN, LEFT and RIGHT repeat if you hold them down.
 
 The status lines show the current settings:
 
-- **Top line:** full-scale input (for example `In 1.6Vpp`), coupling,
+- **Top line:** full-scale input (for example `In 0.10Vpp`), coupling,
   colour-scale top level and dynamic range.
 - **Second line:** hop size, frames per second, CPU load and dropped frames,
   plus `PAUSED` when paused.
@@ -48,8 +48,9 @@ Use an electret mic module with a preamp and feed its output into the BNC:
 - **MAX4466** (adjustable gain): also works.
 
 Leave the scope on **AC** coupling (the default) to block the module's DC
-bias. The default range ("200mV/div") is about 1.6 Vpp full scale. Use
-UP/DOWN if the picture saturates or looks too faint.
+bias. It powers up on the most sensitive range ("10mV/div", 0.10 Vpp full
+scale) with the colour scale topping out at −50 dBFS. If loud sounds
+saturate, press DOWN for less gain or RIGHT to darken the picture.
 
 To power the module from the scope, tap the board's 3.3 V rail; otherwise
 use a separate supply and share ground with the BNC shell.
@@ -58,7 +59,7 @@ Full-scale input per range (ADC rail to rail, about 500 counts per division):
 
 | Range label | 10mV | 20mV | 50mV | 100mV | 200mV | 500mV | 1V | 2V | 5V | 10V | 20V |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Full scale (Vpp) | 0.1 | 0.2 | 0.4 | 0.8 | 1.6 | 4.1 | 8.2 | 20 | 41 | 82 | 164 |
+| Full scale (Vpp) | 0.10 | 0.20 | 0.41 | 0.82 | 1.64 | 4.10 | 8.19 | 20.48 | 40.96 | 81.92 | 163.84 |
 
 ## Building
 
