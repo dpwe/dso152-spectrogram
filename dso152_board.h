@@ -67,6 +67,7 @@ class Buttons {
       }
       if (raw != down_[i] && now - changed_[i] >= kDebounceMs) {
         down_[i] = raw;
+        if (!raw && !longFired_[i]) shortEv_[i] = true;  // released before the long press
         if (raw) {
           pressed_[i] = true;
           since_[i] = now;
@@ -88,6 +89,7 @@ class Buttons {
   bool down(Button b) const { return down_[b]; }
   bool pressed(Button b) { return take(pressed_[b]); }   // went down (or auto-repeat)
   bool longPress(Button b) { return take(longEv_[b]); }  // held kLongMs
+  bool shortPress(Button b) { return take(shortEv_[b]); }  // released before kLongMs
 
  private:
   static bool take(bool& f) {
@@ -96,7 +98,7 @@ class Buttons {
     return v;
   }
   bool raw_[NUM_BUTTONS] = {}, down_[NUM_BUTTONS] = {}, pressed_[NUM_BUTTONS] = {};
-  bool longEv_[NUM_BUTTONS] = {}, longFired_[NUM_BUTTONS] = {};
+  bool longEv_[NUM_BUTTONS] = {}, longFired_[NUM_BUTTONS] = {}, shortEv_[NUM_BUTTONS] = {};
   uint32_t changed_[NUM_BUTTONS] = {}, since_[NUM_BUTTONS] = {}, lastRepeat_[NUM_BUTTONS] = {};
 };
 

@@ -4,7 +4,8 @@
   Turns a Fnirsi DSO152 pocket scope into a scrolling audio spectrogram.
   Feed a mic preamp (e.g. a MAX9814 module) into the BNC input.
 
-  Display (portrait): frequency runs left to right (0 .. fs/2). The newest
+  Display (portrait): frequency runs left to right, either linear (0 ..
+  fs/2) or log (equal width per octave, 62.5 Hz .. fs/2). The newest
   row is added at the bottom and the picture scrolls upwards (set
   kNewestAtBottom to false for the opposite). The panel's hardware scroll
   means each frame only writes one 240-pixel row.
@@ -12,9 +13,10 @@
   Buttons:
     UP / DOWN    input range (analog gain); status shows full-scale Vpp
     LEFT / RIGHT display top level -/+ 5 dB
-    MODE         display dynamic range 40 / 60 / 80 dB
-    OK           AC / DC coupling
+    MODE         frequency axis: linear / log
+    OK           display dynamic range 40 / 60 / 80 dB
     AUTO         hop size (scroll speed) 128 / 256 / 512 samples
+    AUTO (hold)  window length 512 / 1024 samples (32 / 64 ms)
     RUN          pause / run
     POWER (hold) power off
 
@@ -33,15 +35,18 @@ constexpr int kWidth = 240;
 constexpr int kHeaderH = 32;             // fixed (non-scrolling) rows at the top
 constexpr int kScreenH = 320;
 constexpr bool kNewestAtBottom = true;   // false: newest at top, scrolls down
+constexpr bool kAcCoupled = true;        // input coupling (no longer on a button)
+constexpr float kLogLoHz = 62.5f;        // log axis: 62.5 Hz .. Nyquist (7 octaves at 16 kHz)
 
 static const uint16_t kHops[] = {128, 256, 512};
 static const int kDbRanges[] = {40, 60, 80};
 
 static int range = 0;     // most sensitive, "10mV/div": about 0.10 Vpp full scale
-static bool acCoupled = true;
+static bool logFreq = true;   // frequency axis: false = linear, true = log
 static int topDb = -50;   // dBFS at the top of the colour scale
 static int dbRangeIdx = 1;
-static int hopIdx = 1;
+static int hopIdx = 0;    // index into kHops: 128 samples
+static int log2n = 10;    // window / FFT length: 9 -> 512, 10 -> 1024 samples
 static bool paused = false;
 
 // ---- state ----
@@ -50,9 +55,10 @@ static board::Buttons buttons;
 static audio::Framer framer;
 static uint32_t sampleRate;
 
-static uint16_t samples[spectro::kN];
-static int32_t re[spectro::kN], im[spectro::kN];
+static uint16_t samples[spectro::kMaxN];
+static int32_t re[spectro::kMaxBins], im[spectro::kMaxBins];
 static uint16_t row[kWidth];
+static spectro::PixelMap pixelMap[kWidth];
 static int scrollLine = kHeaderH;
 
 static uint32_t busyUs = 0, frames = 0, statsStart = 0;
@@ -65,28 +71,80 @@ static void text(int x, int y, const char* s, uint16_t fg = ST77XX_WHITE) {
   tft.print(s);
 }
 
+// Centre a short label over pixel x, kept on screen.
+static void axisLabel(int x, const char* s) {
+  int left = x - (int)strlen(s) * 3;
+  const int maxLeft = kWidth - (int)strlen(s) * 6;
+  if (left < 0) left = 0;
+  if (left > maxLeft) left = maxLeft;
+  text(left, kHeaderH - 12, s, 0xC618);
+}
+
 static void drawAxis() {
-  const int y = kHeaderH - 12;
-  tft.fillRect(0, y, kWidth, 12, ST77XX_BLACK);
+  tft.fillRect(0, kHeaderH - 12, kWidth, 12, ST77XX_BLACK);
   tft.drawFastHLine(0, kHeaderH - 1, kWidth, 0x4208);
   const uint32_t nyquist = sampleRate / 2;
-  for (uint32_t f = 1000; f < nyquist; f += 1000) {
-    const int x = (int)(f * kWidth / nyquist);
-    tft.drawFastVLine(x, kHeaderH - 4, 3, ST77XX_WHITE);
-    char s[6];
-    snprintf(s, sizeof(s), "%luk", (unsigned long)(f / 1000));
-    text(x - (f >= 10000 ? 9 : 6), y, s, 0xC618);
+  char s[6];
+  if (!logFreq) {
+    for (uint32_t f = 1000; f < nyquist; f += 1000) {
+      const int x = (int)(f * kWidth / nyquist);
+      tft.drawFastVLine(x, kHeaderH - 4, 3, ST77XX_WHITE);
+      snprintf(s, sizeof(s), "%luk", (unsigned long)(f / 1000));
+      axisLabel(x, s);
+    }
+    return;
   }
+  // Log axis: a tick at 1..9 x each power of ten; labels at 1, 2 and 5.
+  const float hzPerBin = (float)sampleRate / (1 << log2n);
+  const float loBin = kLogLoHz / hzPerBin, hiBin = (float)(1 << (log2n - 1));
+  for (uint32_t decade = 10; decade < nyquist; decade *= 10) {
+    for (uint32_t m = 1; m <= 9; m++) {
+      const uint32_t f = m * decade;
+      const float bin = f / hzPerBin;
+      if (bin < loBin || f >= nyquist) continue;
+      const int x = spectro::logAxisX(bin, kWidth, loBin, hiBin);
+      const bool major = m == 1 || m == 2 || m == 5;
+      tft.drawFastVLine(x, kHeaderH - (major ? 4 : 2), major ? 3 : 1, ST77XX_WHITE);
+      if (major) {
+        if (f >= 1000) snprintf(s, sizeof(s), "%luk", (unsigned long)(f / 1000));
+        else snprintf(s, sizeof(s), "%lu", (unsigned long)f);
+        axisLabel(x, s);
+      }
+    }
+  }
+}
+
+// Rebuild the pixel-to-bin map for the current axis and FFT size.
+static void buildPixelMap() {
+  const int bins = 1 << (log2n - 1);
+  if (logFreq) {
+    const float loBin = kLogLoHz * (1 << log2n) / sampleRate;
+    spectro::buildLogMap(pixelMap, kWidth, loBin, (float)bins, bins);
+  } else {
+    spectro::buildLinearMap(pixelMap, kWidth, bins);
+  }
+}
+
+static void clearSpectrogram();
+
+// Change axis or window length: new map, axis labels, and a fresh picture
+// (old rows used the other mapping).
+static void displayChanged() {
+  buildPixelMap();
+  drawAxis();
+  clearSpectrogram();
+  framer.reset();
+  statusDirty = true;
 }
 
 static void drawStatus() {
   char s[48];
   const uint32_t cv = (board::fullScaleMvPP(range) + 5) / 10;  // centivolts, rounded
   snprintf(s, sizeof(s), "In %lu.%02luVpp %s  top%+ddB  rng%ddB   ", (unsigned long)(cv / 100),
-           (unsigned long)(cv % 100), acCoupled ? "AC" : "DC", topDb, kDbRanges[dbRangeIdx]);
+           (unsigned long)(cv % 100), logFreq ? "LOG" : "LIN", topDb, kDbRanges[dbRangeIdx]);
   text(0, 1, s);
   const uint16_t hop = kHops[hopIdx];
-  snprintf(s, sizeof(s), "hop%u %2dfps cpu%2d%% drop%lu %s      ", hop, fps, loadPct,
+  snprintf(s, sizeof(s), "N%d hop%u %3dfps cpu%2d%% drop%lu %s      ", 1 << log2n, hop, fps, loadPct,
            (unsigned long)framer.dropped(), paused ? "PAUSED" : "");
   text(0, 11, s, paused ? ST77XX_YELLOW : 0xC618);
   statusDirty = false;
@@ -101,13 +159,14 @@ static void clearSpectrogram() {
 static void handleButtons() {
   using namespace board;
   buttons.poll();
-  if (buttons.pressed(UP) && range > 0) range--, frontEndSet(range, acCoupled), statusDirty = true;
-  if (buttons.pressed(DOWN) && range < kNumRanges - 1) range++, frontEndSet(range, acCoupled), statusDirty = true;
+  if (buttons.pressed(UP) && range > 0) range--, frontEndSet(range, kAcCoupled), statusDirty = true;
+  if (buttons.pressed(DOWN) && range < kNumRanges - 1) range++, frontEndSet(range, kAcCoupled), statusDirty = true;
   if (buttons.pressed(LEFT) && topDb > -60) topDb -= 5, statusDirty = true;
   if (buttons.pressed(RIGHT) && topDb < 20) topDb += 5, statusDirty = true;
-  if (buttons.pressed(MODE)) dbRangeIdx = (dbRangeIdx + 1) % 3, statusDirty = true;
-  if (buttons.pressed(OK)) acCoupled = !acCoupled, frontEndSet(range, acCoupled), statusDirty = true;
-  if (buttons.pressed(AUTO)) hopIdx = (hopIdx + 1) % 3, statusDirty = true;
+  if (buttons.pressed(MODE)) logFreq = !logFreq, displayChanged();
+  if (buttons.pressed(OK)) dbRangeIdx = (dbRangeIdx + 1) % 3, statusDirty = true;
+  if (buttons.shortPress(AUTO)) hopIdx = (hopIdx + 1) % 3, statusDirty = true;
+  if (buttons.longPress(AUTO)) log2n = log2n == 9 ? 10 : 9, displayChanged();
   if (buttons.pressed(RUN)) {
     paused = !paused;
     if (!paused) framer.reset();
@@ -127,7 +186,7 @@ void setup() {
   board::powerHold();  // first: keep power on after the button is released
   buttons.begin();
   board::frontEndBegin();
-  board::frontEndSet(range, acCoupled);
+  board::frontEndSet(range, kAcCoupled);
 
   tft.begin();
   tft.setTextWrap(false);
@@ -137,6 +196,7 @@ void setup() {
 
   audio::begin();
   sampleRate = audio::start(kSampleRate);
+  buildPixelMap();
   drawAxis();
   framer.reset();
   statsStart = millis();
@@ -145,11 +205,10 @@ void setup() {
 void loop() {
   handleButtons();
 
-  if (framer.next(samples, kHops[hopIdx]) && !paused) {
+  if (framer.next(samples, kHops[hopIdx], 1 << log2n) && !paused) {
     const uint32_t t0 = micros();
-    spectro::loadFrame(samples, re, im);
-    spectro::fft(re, im);
-    spectro::renderRow(re, im, row, kWidth, spectro::kBins, topDb, kDbRanges[dbRangeIdx]);
+    spectro::spectrum(samples, log2n, re, im);
+    spectro::renderRow(re, im, row, pixelMap, kWidth, topDb, kDbRanges[dbRangeIdx], log2n);
     // The scrolling area shows memory rows from the scroll start onwards,
     // wrapping. Newest at the top: write the row just above the previous one
     // and start the display there. Newest at the bottom: write just below

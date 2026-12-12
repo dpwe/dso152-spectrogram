@@ -1,5 +1,6 @@
 // Host tests for spectro_dsp.h:
 //   c++ -std=c++17 -O2 -I. tests/test_dsp.cpp -o /tmp/test_dsp && /tmp/test_dsp
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -20,29 +21,34 @@ static int failures = 0;
     }                                                     \
   } while (0)
 
-static int32_t re[kN], im[kN];
-static uint16_t samples[kN];
+static int32_t re[kMaxBins], im[kMaxBins];
+static uint16_t samples[kMaxN];
 
-static void testFftMatchesDft() {
-  std::mt19937 rng(1);
+static double dbfs(int32_t l, int log2n) { return (l - fullScaleLog2Q8(log2n)) * 100.0 / kQ8PerDbX100; }
+
+// realFft on random real data against a direct DFT.
+static void testRealFftMatchesDft(int log2n) {
+  const int n = 1 << log2n;
+  std::mt19937 rng(1 + log2n);
   std::uniform_int_distribution<int> d(-30000, 30000);
-  int32_t x[kN];
-  for (int n = 0; n < kN; n++) re[n] = x[n] = d(rng), im[n] = 0;
-  fft(re, im);
+  static int32_t x[kMaxN];
+  for (int i = 0; i < n; i++) x[i] = d(rng);
+  for (int i = 0; i < n / 2; i++) re[i] = x[2 * i], im[i] = x[2 * i + 1];
+  realFft(re, im, log2n);
   double errMax = 0, magMax = 0;
-  for (int k = 0; k < kN; k++) {
+  for (int k = 0; k < n / 2; k++) {
     double sr = 0, si = 0;
-    for (int n = 0; n < kN; n++) {
-      double a = -2 * M_PI * k * n / kN;
-      sr += x[n] * std::cos(a);
-      si += x[n] * std::sin(a);
+    for (int i = 0; i < n; i++) {
+      const double a = -2 * M_PI * (double)k * i / n;
+      sr += x[i] * std::cos(a);
+      si += x[i] * std::sin(a);
     }
     errMax = std::fmax(errMax, std::hypot(re[k] - sr, im[k] - si));
     magMax = std::fmax(magMax, std::hypot(sr, si));
   }
-  std::printf("fft vs dft: max error %.1f on max magnitude %.0f (%.1f dB down)\n", errMax,
-              magMax, 20 * std::log10(errMax / magMax));
-  CHECK(errMax / magMax < 1e-3, "FFT error too large");
+  std::printf("N=%4d real fft vs dft: max error %.1f on max magnitude %.0f (%.1f dB down)\n", n,
+              errMax, magMax, 20 * std::log10(errMax / magMax));
+  CHECK(errMax / magMax < 1e-3, "N=%d FFT error too large", n);
 }
 
 static void testLog2() {
@@ -58,50 +64,115 @@ static void testLog2() {
   CHECK(errMax < 2.0, "log2Q8 error too large");
 }
 
-static void testFullScaleSine() {
-  const int bin = 64;  // 2 kHz at 16 kHz sampling
-  for (int n = 0; n < kN; n++)
-    samples[n] = (uint16_t)std::lround(2048 + 2047 * std::sin(2 * M_PI * bin * n / kN));
-  loadFrame(samples, re, im);
-  fft(re, im);
+static void loadSine(double bin, double amp, int log2n) {
+  const int n = 1 << log2n;
+  for (int i = 0; i < n; i++)
+    samples[i] = (uint16_t)std::lround(2048 + amp * std::sin(2 * M_PI * bin * i / n));
+  spectrum(samples, log2n, re, im);
+}
+
+static void testFullScaleSine(int log2n) {
+  const int n = 1 << log2n, bins = n / 2;
+  const int bin = n / 8;  // 2 kHz at 16 kHz sampling
+  loadSine(bin, 2047, log2n);
   int peak = 0;
-  for (int k = 1; k < kBins; k++)
+  for (int k = 1; k < bins; k++)
     if (binPower(re, im, k) > binPower(re, im, peak)) peak = k;
   const int32_t l = log2Q8(binPower(re, im, peak));
-  const double dbfs = (l - kFullScaleLog2Q8) * 100.0 / kQ8PerDbX100;
-  std::printf("full-scale sine: peak bin %d, %.2f dBFS\n", peak, dbfs);
+  std::printf("N=%4d full-scale sine: peak bin %d, %.2f dBFS\n", n, peak, dbfs(l, log2n));
   CHECK(peak == bin, "peak at wrong bin");
-  CHECK(std::fabs(dbfs) < 0.1, "full-scale sine should read ~0 dBFS");
-  CHECK(colorIndex(l, 0, 60) >= 253, "0 dBFS should be at the top of the colour scale");
-  CHECK(colorIndex(l, 20, 60) < 255 && colorIndex(l, 20, 60) > 0, "colour mid-range");
+  CHECK(std::fabs(dbfs(l, log2n)) < 0.1, "full-scale sine should read ~0 dBFS");
+  CHECK(colorIndex(l, 0, 60, log2n) >= 253, "0 dBFS should be at the top of the colour scale");
 
-  // Sidelobes well away from the tone should be far down (Hann + quantisation).
   int32_t far = 0;
-  for (int k = 1; k < kBins; k++)
+  for (int k = 1; k < bins; k++)
     if (std::abs(k - bin) > 4 && log2Q8(binPower(re, im, k)) > far) far = log2Q8(binPower(re, im, k));
-  const double farDb = (far - kFullScaleLog2Q8) * 100.0 / kQ8PerDbX100;
-  std::printf("full-scale sine: worst bin >4 away from the tone %.1f dBFS\n", farDb);
-  CHECK(farDb < -60, "spectral leakage too high");
+  std::printf("N=%4d full-scale sine: worst bin >4 away from the tone %.1f dBFS\n", n, dbfs(far, log2n));
+  CHECK(dbfs(far, log2n) < -60, "spectral leakage too high");
 
   uint16_t row[240];
-  renderRow(re, im, row, 240, kBins, 0, 60);
-  const int px = bin * 240 / kBins;
-  CHECK(row[px] == kColormap[colorIndex(l, 0, 60)], "tone pixel should be brightest");
+  PixelMap map[240];
+  buildLinearMap(map, 240, bins);
+  renderRow(re, im, row, map, 240, 0, 60, log2n);
+  CHECK(row[bin * 240 / bins] == kColormap[colorIndex(l, 0, 60, log2n)], "tone pixel should be brightest");
   CHECK(row[10] == kColormap[0], "empty region should be darkest");
 }
 
-static void testSilenceAndDc() {
-  for (int n = 0; n < kN; n++) samples[n] = 3000;  // DC only
-  loadFrame(samples, re, im);
-  fft(re, im);
-  for (int k = 0; k < kBins; k++) CHECK(binPower(re, im, k) == 0, "DC not removed at bin %d", k);
+static void testSilenceAndDc(int log2n) {
+  const int n = 1 << log2n;
+  for (int i = 0; i < n; i++) samples[i] = 3000;  // DC only
+  spectrum(samples, log2n, re, im);
+  for (int k = 0; k < n / 2; k++) CHECK(binPower(re, im, k) == 0, "N=%d DC not removed at bin %d", n, k);
+}
+
+static int brightestPixel(const uint16_t* row, int width) {
+  // Colormap entries rise in brightness with index; find the pixel whose
+  // colour has the highest index.
+  int best = 0, bestIdx = -1;
+  for (int x = 0; x < width; x++)
+    for (int i = 255; i > bestIdx; i--)
+      if (row[x] == kColormap[i]) { bestIdx = i; best = x; break; }
+  return best;
+}
+
+static void testLogMap(int log2n) {
+  const int W = 240, n = 1 << log2n, bins = n / 2;
+  const float lo = n / 256.0f, hi = bins;  // 62.5 Hz .. 8 kHz at 16 kHz: 7 octaves
+  PixelMap map[W];
+  buildLogMap(map, W, lo, hi, bins);
+
+  // Every pixel reads valid bins, and the bins never go backwards.
+  int prev = -1, interp = 0;
+  for (int x = 0; x < W; x++) {
+    const int last = map[x].nb ? map[x].b0 + map[x].nb - 1 : map[x].b0 + 1;
+    CHECK(map[x].b0 < bins && last < bins, "pixel %d reads past the last bin", x);
+    CHECK(map[x].b0 >= prev, "pixel %d goes backwards", x);
+    prev = map[x].b0;
+    if (!map[x].nb) interp++;
+  }
+  std::printf("N=%4d log map: %d of %d pixels interpolate between bins\n", n, interp, W);
+  CHECK(interp > 0 && interp < W, "expected a mix of interpolated and pooled pixels");
+
+  // Octaves are equally spaced: 250 Hz .. 4 kHz should be W/7 apart, on the
+  // tick positions.
+  uint16_t row[W];
+  int lastX = -1;
+  for (int bin = n / 64; bin <= n / 4; bin *= 2) {
+    loadSine(bin, 1000, log2n);
+    renderRow(re, im, row, map, W, 0, 60, log2n);
+    const int x = brightestPixel(row, W);
+    const int expect = logAxisX(bin, W, lo, hi);
+    CHECK(std::abs(x - expect) <= 1, "N=%d tone at bin %d drawn at pixel %d, expected %d", n, bin, x, expect);
+    if (lastX >= 0) CHECK(std::abs((x - lastX) - W / 7) <= 2, "octave spacing %d px", x - lastX);
+    lastX = x;
+  }
+}
+
+// Host timing of the per-frame work, just to compare N=512 and N=1024.
+static void timeFrames(int log2n) {
+  const int reps = 2000;
+  PixelMap map[240];
+  uint16_t row[240];
+  buildLinearMap(map, 240, 1 << (log2n - 1));
+  loadSine(37, 1000, log2n);
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int r = 0; r < reps; r++) {
+    spectrum(samples, log2n, re, im);
+    renderRow(re, im, row, map, 240, 0, 60, log2n);
+  }
+  const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / reps;
+  std::printf("N=%4d host time per frame: %.1f us\n", 1 << log2n, us);
 }
 
 int main() {
-  testFftMatchesDft();
   testLog2();
-  testFullScaleSine();
-  testSilenceAndDc();
+  for (int log2n : {9, 10}) {
+    testRealFftMatchesDft(log2n);
+    testFullScaleSine(log2n);
+    testSilenceAndDc(log2n);
+    testLogMap(log2n);
+    timeFrames(log2n);
+  }
   std::printf(failures ? "%d FAILURES\n" : "all tests passed\n", failures);
   return failures ? 1 : 0;
 }

@@ -3,16 +3,18 @@
 
   python3 tools/gen_tables.py > tables.h
 
-Tables:
+Tables are built for the largest FFT size; a size N = FFT_N / s uses every
+s-th entry (a periodic Hann window and the twiddles decimate exactly).
+
   kWindow[FFT_N]      Hann window, Q15
-  kTwiddle[FFT_N/2]   cos/sin pairs, Q15, for exp(-2*pi*j*k/N)
+  kTwiddle[FFT_N/2]   cos/sin pairs, Q15, for exp(-2*pi*j*k/FFT_N)
   kLog2Frac[256]      256*log2(1 + i/256), for fast integer log2
   kColormap[256]      matplotlib 'inferno', RGB565
 """
 import sys
 import numpy as np
 
-FFT_N = 512
+FFT_N = 1024  # largest FFT; smaller power-of-two sizes use every k-th entry
 
 
 def q15(x):

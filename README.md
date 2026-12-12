@@ -5,14 +5,18 @@ oscilloscope (CH32F103R8, an STM32F103-compatible Cortex-M3).
 
 - Samples the scope's own analog input (PA1) at 16 kHz via timer-triggered
   ADC + circular DMA.
-- 512-point Hann-windowed STFT in fixed point (no FPU on this chip). The hop
-  is selectable at 128, 256 or 512 samples (8, 16 or 32 ms per row).
-- 0-8 kHz across the 240-pixel width, using matplotlib's "inferno" colormap
-  with a dBFS scale. New rows appear at the bottom and the picture scrolls
+- Hann-windowed STFT in fixed point (no FPU on this chip), with a 512- or
+  1024-sample window (32 or 64 ms; 31 or 16 Hz bins). The hop is selectable
+  at 128, 256 or 512 samples (8, 16 or 32 ms per row). The FFT treats the
+  real input as an N/2-point complex FFT plus a split pass, and the chip
+  runs at 72 MHz from its crystal.
+- Linear (0-8 kHz) or log (62.5 Hz-8 kHz, about 34 pixels per octave)
+  frequency axis across the 240-pixel width, using matplotlib's "inferno"
+  colormap with a dBFS scale. New rows appear at the bottom and the picture scrolls
   upwards (`kNewestAtBottom` in the sketch reverses this), using the ST7789's
   hardware vertical scroll so each frame writes just one row.
-- Drives the scope's front end, so the input range and AC/DC coupling are on
-  the buttons.
+- Drives the scope's front end, so the input range is on the buttons.
+  Coupling is fixed at AC (`kAcCoupled` in the sketch).
 
 ## Controls
 
@@ -22,9 +26,9 @@ oscilloscope (CH32F103R8, an STM32F103-compatible Cortex-M3).
 | **DOWN** | Less input gain: switches to a less sensitive range, up to 20V/div |
 | **LEFT** | Brighter picture: lowers the top of the colour scale by 5 dB, down to −60 dBFS (power-up default −50) |
 | **RIGHT** | Darker picture: raises the top of the colour scale by 5 dB, up to +20 dBFS |
-| **MODE** | Cycles the displayed dynamic range: 40 → 60 → 80 dB (default 60). Wider shows fainter detail; narrower gives more contrast |
-| **OK** | Switches AC/DC input coupling (default AC, which blocks the mic module's DC bias) |
-| **AUTO** | Cycles the scroll speed via the hop size: 128 / 256 / 512 samples, which is 8 / 16 / 32 ms per row at 16 kHz (default 256) |
+| **MODE** | Switches the frequency axis between linear (0–8 kHz) and log (62.5 Hz–8 kHz, equal width per octave; the power-up default). Clears the picture |
+| **OK** | Cycles the displayed dynamic range: 40 → 60 → 80 dB (default 60). Wider shows fainter detail; narrower gives more contrast |
+| **AUTO** | Short press: cycles the scroll speed via the hop size, 128 / 256 / 512 samples, which is 8 / 16 / 32 ms per row at 16 kHz (default 128). Hold for 1 second: switches the window length between 512 samples (32 ms) and 1024 samples (64 ms, the default), and clears the picture. The longer window gives twice the frequency resolution but blurs fast events |
 | **RUN** | Pauses the picture or resumes it |
 | **POWER** | Hold for about 1 second to switch off; to switch on, hold until the screen appears |
 
@@ -32,9 +36,11 @@ UP, DOWN, LEFT and RIGHT repeat if you hold them down.
 
 The status lines show the current settings:
 
-- **Top line:** full-scale input (for example `In 0.10Vpp`), coupling,
+- **Top line:** full-scale input (for example `In 0.10Vpp`), frequency
+  axis (`LIN` or `LOG`),
   colour-scale top level and dynamic range.
-- **Second line:** hop size, frames per second, CPU load and dropped frames,
+- **Second line:** window length (`N512` or `N1024`), hop size, frames per
+  second, CPU load and dropped frames,
   plus `PAUSED` when paused.
 
 Settings return to their defaults every time it powers on.
@@ -47,8 +53,7 @@ Use an electret mic module with a preamp and feed its output into the BNC:
   on a 1.25 V bias.
 - **MAX4466** (adjustable gain): also works.
 
-Leave the scope on **AC** coupling (the default) to block the module's DC
-bias. It powers up on the most sensitive range ("10mV/div", 0.10 Vpp full
+The input is AC-coupled, which blocks the module's DC bias. It powers up on the most sensitive range ("10mV/div", 0.10 Vpp full
 scale) with the colour scale topping out at −50 dBFS. If loud sounds
 saturate, press DOWN for less gain or RIGHT to darken the picture.
 
@@ -190,10 +195,11 @@ CH32F103's debug port reports ID `0x2ba01477`, not the STM32F103's
 | File | What |
 |---|---|
 | `dso152-spectrogram.ino` | Main loop, UI, buttons |
-| `spectro_dsp.h` | Window, int32 FFT, integer log2 and dB-to-colour (host-testable) |
+| `spectro_dsp.h` | Window, real-input int32 FFT, integer log2, pixel maps and dB-to-colour (host-testable) |
 | `audio_adc.h` | TIM3 → ADC1 → DMA ring buffer capture, frame extraction |
 | `dso152_board.h` | Power latch, buttons, front-end (relay, CD4051 mux, AC/DC) |
 | `dso152tft.h` | ST7789 parallel driver from dso152-breakout, plus hardware scroll and a fast row write |
+| `clock.cpp` | 72 MHz system clock from the 8 MHz crystal (falls back to 64 MHz internal) |
 | `tables.h` | Generated lookup tables |
 
 ## Tested so far
@@ -204,19 +210,20 @@ Working on a real DSO152:
 - the display: status lines, frequency scale and scrolling waterfall
 - live audio from a mic module powered from the calibration terminal (PA0)
 - battery power: on with the POWER button, off with a long press
+- 72 MHz from the crystal (checked in the clock registers over SWD), so the
+  sample rate and frequency axis are crystal-accurate
 
 Not yet confirmed:
 
-- **AC/DC polarity:** OK changes something, but it's hard to tell which
-  state is which with a mic that's AC-coupled already. To check, unplug the
+- **AC/DC polarity:** coupling is no longer on a button, and it's not
+  confirmed that `kAcCoupled = true` really gives AC. To check, unplug the
   mic and connect the BNC centre to the calibration terminal (3.3 V DC) on
-  the most sensitive range. On DC the input clips at the ADC rail and the
-  picture goes completely black; on AC it settles back to the normal noise
-  floor. If the status line shows the opposite, flip `kDcLevel` in
+  the most sensitive range. With AC coupling the picture settles back to the
+  normal noise floor; if the input is really DC-coupled it clips at the ADC
+  rail and the picture goes completely black. In that case flip `kDcLevel` in
   `dso152_board.h`.
-- **Clock:** the core runs the chip from its internal oscillator at 48 MHz.
-  The sample rate is computed from the real timer clock, so the frequency
-  axis is right to about 1% (the internal oscillator's tolerance).
+- **Log frequency axis:** checked by the host tests (octaves land at equal
+  spacing, on the tick marks), not yet on the scope.
 
 ## Credits
 

@@ -13,9 +13,9 @@
 namespace audio {
 
 constexpr uint8_t kAdcChannel = 1;  // PA1
-constexpr uint16_t kRing = 1024;    // power of two, >= 2 * FFT size
+constexpr uint16_t kRing = 2048;    // power of two, >= 2 * largest FFT size
 static_assert((kRing & (kRing - 1)) == 0, "kRing must be a power of two");
-static_assert(kRing >= 2 * spectro::kN, "ring too small for one FFT frame");
+static_assert(kRing >= 2 * spectro::kMaxN, "ring too small for one FFT frame");
 
 static volatile uint16_t ring[kRing];
 
@@ -78,7 +78,7 @@ static inline uint16_t writePos() {
   return (uint16_t)(kRing - DMA1_Channel1->CNDTR) & (kRing - 1);
 }
 
-// Hands out overlapping frames of spectro::kN samples, one every `hop`.
+// Hands out overlapping frames of n samples, one every `hop`.
 class Framer {
  public:
   void reset() {
@@ -90,17 +90,17 @@ class Framer {
   // If a new frame is ready, copy it to `out` and return true. If the caller
   // has fallen so far behind that the samples it needs are about to be
   // overwritten, skip ahead to the newest data (counted in dropped()).
-  bool next(uint16_t* out, uint16_t hop) {
+  bool next(uint16_t* out, uint16_t hop, uint16_t n) {
     const uint16_t pos = writePos();
     if ((uint16_t)((pos - end_) & (kRing - 1)) < hop) return false;
     uint16_t end = (end_ + hop) & (kRing - 1);
     const uint16_t lag = (pos - end) & (kRing - 1);
-    if (lag > kRing - spectro::kN - 64) {
+    if (lag > kRing - n - 64) {
       end = pos;
       dropped_++;
     }
-    const uint16_t startIdx = end - spectro::kN;
-    for (int i = 0; i < spectro::kN; i++) out[i] = ring[(startIdx + i) & (kRing - 1)];
+    const uint16_t startIdx = end - n;
+    for (int i = 0; i < n; i++) out[i] = ring[(startIdx + i) & (kRing - 1)];
     end_ = end;
     return true;
   }
