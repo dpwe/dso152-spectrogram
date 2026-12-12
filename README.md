@@ -8,8 +8,9 @@ oscilloscope (CH32F103R8, an STM32F103-compatible Cortex-M3).
 - 512-point Hann-windowed STFT in fixed point (no FPU on this chip). The hop
   is selectable at 128, 256 or 512 samples (8, 16 or 32 ms per row).
 - 0-8 kHz across the 240-pixel width, using matplotlib's "inferno" colormap
-  with a dBFS scale. Time flows downwards using the ST7789's hardware vertical
-  scroll, so each frame writes just one row.
+  with a dBFS scale. New rows appear at the bottom and the picture scrolls
+  upwards (`kNewestAtBottom` in the sketch reverses this), using the ST7789's
+  hardware vertical scroll so each frame writes just one row.
 - Drives the scope's front end, so the input range and AC/DC coupling are on
   the buttons.
 

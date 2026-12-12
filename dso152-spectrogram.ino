@@ -4,9 +4,10 @@
   Turns a Fnirsi DSO152 pocket scope into a scrolling audio spectrogram.
   Feed a mic preamp (e.g. a MAX9814 module) into the BNC input.
 
-  Display (portrait): frequency runs left to right (0 .. fs/2), time flows
-  downwards with the newest row at the top. The panel's hardware scroll means
-  each frame only writes one 240-pixel row.
+  Display (portrait): frequency runs left to right (0 .. fs/2). The newest
+  row is added at the bottom and the picture scrolls upwards (set
+  kNewestAtBottom to false for the opposite). The panel's hardware scroll
+  means each frame only writes one 240-pixel row.
 
   Buttons:
     UP / DOWN    input range (analog gain); status shows full-scale Vpp
@@ -31,6 +32,7 @@ constexpr uint32_t kSampleRate = 16000;  // Hz; shows 0 .. 8 kHz
 constexpr int kWidth = 240;
 constexpr int kHeaderH = 32;             // fixed (non-scrolling) rows at the top
 constexpr int kScreenH = 320;
+constexpr bool kNewestAtBottom = true;   // false: newest at top, scrolls down
 
 static const uint16_t kHops[] = {128, 256, 512};
 static const int kDbRanges[] = {40, 60, 80};
@@ -147,11 +149,15 @@ void loop() {
     spectro::loadFrame(samples, re, im);
     spectro::fft(re, im);
     spectro::renderRow(re, im, row, kWidth, spectro::kBins, topDb, kDbRanges[dbRangeIdx]);
-    // Newest row goes just above the previous one (wrapping), then becomes
-    // the top of the scrolling area.
-    scrollLine = scrollLine == kHeaderH ? kScreenH - 1 : scrollLine - 1;
+    // The scrolling area shows memory rows from the scroll start onwards,
+    // wrapping. Newest at the top: write the row just above the previous one
+    // and start the display there. Newest at the bottom: write just below
+    // the previous one and start the display on the row after it (the oldest).
+    auto next = [](int l) { return l == kScreenH - 1 ? kHeaderH : l + 1; };
+    auto prev = [](int l) { return l == kHeaderH ? kScreenH - 1 : l - 1; };
+    scrollLine = kNewestAtBottom ? next(scrollLine) : prev(scrollLine);
     tft.pushRow(0, scrollLine, row, kWidth);
-    tft.setScrollStart(scrollLine);
+    tft.setScrollStart(kNewestAtBottom ? next(scrollLine) : scrollLine);
     busyUs += micros() - t0;
     frames++;
   }
