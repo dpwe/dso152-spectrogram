@@ -52,8 +52,20 @@ bias. It powers up on the most sensitive range ("10mV/div", 0.10 Vpp full
 scale) with the colour scale topping out at −50 dBFS. If loud sounds
 saturate, press DOWN for less gain or RIGHT to darken the picture.
 
-To power the module from the scope, tap the board's 3.3 V rail; otherwise
-use a separate supply and share ground with the BNC shell.
+**Powering the module:** the firmware holds the scope's external
+calibration terminal (PA0) at 3.3 V while the scope is on, so you can run the
+module from it with no soldering:
+
+- calibration terminal → module VCC, through a small RC filter (for example
+  47 Ω in series, then 10–47 µF to ground at the module), because PA0 comes
+  from the noisy digital supply
+- BNC shell → module GND
+- module output → BNC centre
+
+PA0 is a GPIO pin. It can supply a few mA: a MAX9814 draws about 3 mA (about
+0.1 V drop), a MAX4466 about 25 µA. Don't tap the 3.3 V in the analog front
+end (VDDA, around R10/C27): the ADC's offset comes from it, so the module's
+noise would end up in the signal.
 
 Full-scale input per range (ADC rail to rail, about 500 counts per division):
 

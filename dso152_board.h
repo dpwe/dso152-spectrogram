@@ -129,8 +129,10 @@ inline uint32_t fullScaleMvPP(int range) {
 inline void frontEndBegin() {
   RCC->APB2ENR |= RCC_APB2ENR_IOPAEN;
   for (int pin = 2; pin <= 6; pin++) configPin(GPIOA, pin, 0x2);  // PA2..PA6 push-pull out
-  configPin(GPIOA, 0, 0x2);  // PA0: calibration output, held low
-  GPIOA->BRR = 1u << 0;
+  // PA0 drives the external calibration terminal. Hold it high so it can
+  // power a mic module (3.3 V, a few mA; push-pull output, 2 MHz drive).
+  GPIOA->BSRR = 1u << 0;
+  configPin(GPIOA, 0, 0x2);
 }
 
 inline void frontEndSet(int range, bool acCoupled) {

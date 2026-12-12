@@ -117,6 +117,7 @@ static void handleButtons() {
     TIM3->CR1 = 0;
     digitalWrite(LCD_BACKLIGHT, HIGH);  // backlight off
     tft.fillRect(0, 0, kWidth, kScreenH, ST77XX_BLACK);
+    GPIOA->BRR = 1u << 0;  // mic supply (PA0) off
     powerOff();  // board turns off once the button is released
     while (true) {}
   }
