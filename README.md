@@ -198,17 +198,22 @@ CH32F103's debug port reports ID `0x2ba01477`, not the STM32F103's
 
 ## Tested so far
 
-On a real DSO152: unlocking, flashing with an ST-Link V2, and the display
-(status lines, frequency scale and scrolling waterfall) all work.
+Working on a real DSO152:
 
-Still to check:
+- unlocking and flashing with an ST-Link V2
+- the display: status lines, frequency scale and scrolling waterfall
+- live audio from a mic module powered from the calibration terminal (PA0)
+- battery power: on with the POWER button, off with a long press
 
-- **Audio from a mic:** if the picture saturates or looks faint, change the
-  input range with UP/DOWN.
-- **AC/DC polarity:** if OK seems to do the opposite of what it says, flip
-  `kDcLevel` in `dso152_board.h`.
-- **Battery power:** power on with the POWER button and no ST-Link attached,
-  then hold POWER to switch off.
+Not yet confirmed:
+
+- **AC/DC polarity:** OK changes something, but it's hard to tell which
+  state is which with a mic that's AC-coupled already. To check, unplug the
+  mic and connect the BNC centre to the calibration terminal (3.3 V DC) on
+  the most sensitive range. On DC the input clips at the ADC rail and the
+  picture goes completely black; on AC it settles back to the normal noise
+  floor. If the status line shows the opposite, flip `kDcLevel` in
+  `dso152_board.h`.
 - **Clock:** the core runs the chip from its internal oscillator at 48 MHz.
   The sample rate is computed from the real timer clock, so the frequency
   axis is right to about 1% (the internal oscillator's tolerance).
