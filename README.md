@@ -16,17 +16,28 @@ oscilloscope (CH32F103R8, an STM32F103-compatible Cortex-M3).
 
 ## Controls
 
-| Button       | Action                                                  |
-|--------------|---------------------------------------------------------|
-| UP / DOWN    | Input range (analog gain); the status line shows full scale in Vpp |
-| LEFT / RIGHT | Top of the colour scale, -/+ 5 dB                       |
-| MODE         | Dynamic range shown: 40 / 60 / 80 dB                    |
-| OK           | AC / DC coupling                                        |
-| AUTO         | Hop size (scroll speed): 128 / 256 / 512 samples        |
-| RUN          | Pause / run                                             |
-| POWER (hold) | Power off                                               |
+| Button | What it does |
+|---|---|
+| **UP** | More input gain: switches to a more sensitive range, down to 10mV/div (0.1 Vpp full scale) |
+| **DOWN** | Less input gain: switches to a less sensitive range, up to 20V/div |
+| **LEFT** | Brighter picture: lowers the top of the colour scale by 5 dB, down to −60 dBFS |
+| **RIGHT** | Darker picture: raises the top of the colour scale by 5 dB, up to +20 dBFS |
+| **MODE** | Cycles the displayed dynamic range: 40 → 60 → 80 dB (default 60). Wider shows fainter detail; narrower gives more contrast |
+| **OK** | Switches AC/DC input coupling (default AC, which blocks the mic module's DC bias) |
+| **AUTO** | Cycles the scroll speed via the hop size: 128 / 256 / 512 samples, which is 8 / 16 / 32 ms per row at 16 kHz (default 256) |
+| **RUN** | Pauses the picture or resumes it |
+| **POWER** | Hold for about 1 second to switch off; to switch on, hold until the screen appears |
 
-The second status line shows frames per second, CPU load and dropped frames.
+UP, DOWN, LEFT and RIGHT repeat if you hold them down.
+
+The status lines show the current settings:
+
+- **Top line:** full-scale input (for example `In 1.6Vpp`), coupling,
+  colour-scale top level and dynamic range.
+- **Second line:** hop size, frames per second, CPU load and dropped frames,
+  plus `PAUSED` when paused.
+
+Settings return to their defaults every time it powers on.
 
 ## Microphone
 
