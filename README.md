@@ -3,6 +3,12 @@
 Real-time scrolling audio spectrogram firmware for the Fnirsi DSO152 pocket
 oscilloscope (CH32F103R8, an STM32F103-compatible Cortex-M3).
 
+![The DSO152 showing a spectrogram of speech](images/dso152-spectrogram.jpg)
+
+*Speech on the log frequency axis. With the scope held on its side,
+frequency runs bottom to top (about 100 Hz to 5 kHz labelled) and the
+picture scrolls right to left, newest at the right.*
+
 - Samples the scope's own analog input (PA1) at 288 kHz via timer-triggered
   ADC + circular DMA, then filters down to 18 kHz (a 4:1 CIC filter and two
   halfband stages, at least 66 dB alias rejection, 0.6 dB droop at the top
