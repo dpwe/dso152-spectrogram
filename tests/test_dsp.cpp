@@ -1,4 +1,4 @@
-// Host tests for spectro_dsp.h:
+// Host tests for spectro_dsp.h and decimator.h:
 //   c++ -std=c++17 -O2 -I. tests/test_dsp.cpp -o /tmp/test_dsp && /tmp/test_dsp
 #include <chrono>
 #include <cmath>
@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <random>
 
+#include "decimator.h"
 #include "spectro_dsp.h"
 
 using namespace spectro;
@@ -22,7 +23,7 @@ static int failures = 0;
   } while (0)
 
 static int32_t re[kMaxBins], im[kMaxBins];
-static uint16_t samples[kMaxN];
+static int16_t samples[kMaxN];  // centred, x 2^kSampleFracBits, as the decimator gives
 
 static double dbfs(int32_t l, int log2n) { return (l - fullScaleLog2Q8(log2n)) * 100.0 / kQ8PerDbX100; }
 
@@ -64,16 +65,16 @@ static void testLog2() {
   CHECK(errMax < 2.0, "log2Q8 error too large");
 }
 
-static void loadSine(double bin, double amp, int log2n) {
+static void loadSine(double bin, double amp, int log2n, bool preEmph = false) {
   const int n = 1 << log2n;
   for (int i = 0; i < n; i++)
-    samples[i] = (uint16_t)std::lround(2048 + amp * std::sin(2 * M_PI * bin * i / n));
-  spectrum(samples, log2n, re, im);
+    samples[i] = (int16_t)std::lround(amp * (1 << kSampleFracBits) * std::sin(2 * M_PI * bin * i / n));
+  spectrum(samples, log2n, re, im, preEmph);
 }
 
 static void testFullScaleSine(int log2n) {
   const int n = 1 << log2n, bins = n / 2;
-  const int bin = n / 8;  // 2 kHz at 16 kHz sampling
+  const int bin = n / 8;  // 2.25 kHz at 18 kHz sampling
   loadSine(bin, 2047, log2n);
   int peak = 0;
   for (int k = 1; k < bins; k++)
@@ -100,7 +101,7 @@ static void testFullScaleSine(int log2n) {
 
 static void testSilenceAndDc(int log2n) {
   const int n = 1 << log2n;
-  for (int i = 0; i < n; i++) samples[i] = 3000;  // DC only
+  for (int i = 0; i < n; i++) samples[i] = 1000 << kSampleFracBits;  // DC only
   spectrum(samples, log2n, re, im);
   for (int k = 0; k < n / 2; k++) CHECK(binPower(re, im, k) == 0, "N=%d DC not removed at bin %d", n, k);
 }
@@ -117,7 +118,7 @@ static int brightestPixel(const uint16_t* row, int width) {
 
 static void testLogMap(int log2n) {
   const int W = 240, n = 1 << log2n, bins = n / 2;
-  const float lo = n / 256.0f, hi = bins;  // 62.5 Hz .. 8 kHz at 16 kHz: 7 octaves
+  const float lo = n / 256.0f, hi = bins;  // 7 octaves (62.5 Hz .. 8 kHz at 16 kHz)
   PixelMap map[W];
   buildLogMap(map, W, lo, hi, bins);
 
@@ -148,6 +149,72 @@ static void testLogMap(int log2n) {
   }
 }
 
+// Pre-emphasis gain at a bin should be |1 - 0.95 e^-jw|.
+static void testPreEmphasis(int log2n) {
+  const int n = 1 << log2n;
+  for (int bin : {n / 32, n / 16, n / 4, n / 2 - n / 16}) {
+    loadSine(bin, 1000, log2n, false);
+    const double off = dbfs(log2Q8(binPower(re, im, bin)), log2n);
+    loadSine(bin, 1000, log2n, true);
+    const double on = dbfs(log2Q8(binPower(re, im, bin)), log2n);
+    const double w = 2 * M_PI * bin / n;
+    const double want = 20 * std::log10(std::hypot(1 - 0.95 * std::cos(w), 0.95 * std::sin(w)));
+    std::printf("N=%4d pre-emphasis at %5.0f Hz: %+6.2f dB (expect %+6.2f)\n", n, 18000.0 * bin / n,
+                on - off, want);
+    CHECK(std::fabs(on - off - want) < 0.1, "pre-emphasis gain wrong");
+  }
+}
+
+// Gain of the 16:1 decimator for a tone at f Hz, with the scope's 288 kHz
+// input. Out-of-band tones are measured as whatever lands in the 18 kHz output.
+static double decimatorGainDb(double f, double amp = 1500) {
+  constexpr int kBlock = 256;
+  static dsp::Decimate16<kBlock> d;
+  d.reset();
+  double sumIn = 0, sumOut = 0;
+  int64_t t = 0;
+  const int blocks = 400, settle = 20;
+  for (int b = 0; b < blocks; b++) {
+    alignas(4) uint16_t in[kBlock];
+    for (int i = 0; i < kBlock; i++, t++) {
+      const long x = std::lround(amp * std::sin(2 * M_PI * f * t / 288000.0));  // 12-bit ADC
+      in[i] = (uint16_t)(2048 + x);
+      if (b >= settle) sumIn += (double)(x << kSampleFracBits) * (x << kSampleFracBits);
+    }
+    int16_t out[d.kOut];
+    d.run(in, out);
+    if (b >= settle)
+      for (int16_t y : out) sumOut += (double)y * y;
+  }
+  return 10 * std::log10((sumOut * d.kFactor + 1e-9) / sumIn);
+}
+
+static void testDecimator() {
+  // The CIC's passband droop, (sin 4x / 4 sin x)^4 with x = pi f / 288 kHz.
+  auto cicDb = [](double f) {
+    const double x = M_PI * f / 288000.0;
+    return 80 * std::log10(std::sin(4 * x) / (4 * std::sin(x)));
+  };
+  for (double f : {100.0, 1000.0, 4500.0, 7300.0, 7875.0}) {
+    const double g = decimatorGainDb(f);
+    std::printf("decimator passband %6.0f Hz: %+6.2f dB (CIC droop %+5.2f)\n", f, g, cicDb(f));
+    CHECK(std::fabs(g - cicDb(f)) < 0.1, "passband gain off at %.0f Hz", f);
+  }
+  // Tones that would alias straight into the display without the filter,
+  // including those measured on the board: a regulator wandering around
+  // 123 .. 138 kHz, and steadier ones at 20.3 and 260.5 kHz. Quantisation
+  // noise sets a floor around -70 dB for this test signal.
+  for (double f : {10700.0, 13500.0, 20300.0, 47000.0, 64500.0, 79500.0, 95000.0, 123400.0, 138200.0, 141000.0,
+                   200000.0, 260500.0, 276000.0}) {
+    const double g = decimatorGainDb(f);
+    std::printf("decimator stopband %6.0f Hz: %+6.1f dB\n", f, g);
+    CHECK(g < -55, "alias rejection too low at %.0f Hz", f);
+  }
+  // Full scale must not overflow.
+  const double g = decimatorGainDb(1000, 2047);
+  CHECK(std::fabs(g) < 0.1, "full-scale tone clipped (%.2f dB)", g);
+}
+
 // Host timing of the per-frame work, just to compare N=512 and N=1024.
 static void timeFrames(int log2n) {
   const int reps = 2000;
@@ -166,11 +233,13 @@ static void timeFrames(int log2n) {
 
 int main() {
   testLog2();
+  testDecimator();
   for (int log2n : {9, 10}) {
     testRealFftMatchesDft(log2n);
     testFullScaleSine(log2n);
     testSilenceAndDc(log2n);
     testLogMap(log2n);
+    testPreEmphasis(log2n);
     timeFrames(log2n);
   }
   std::printf(failures ? "%d FAILURES\n" : "all tests passed\n", failures);

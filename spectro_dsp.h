@@ -26,7 +26,7 @@ constexpr int kMaxBins = kMaxN / 2;  // bins 0 .. Nyquist-1
 constexpr int32_t kQ8PerDbX100 = 8504;
 
 // Q8 log2 power of a full-scale sine (amplitude 2048 ADC counts) centred on a
-// bin of an N-point FFT: samples are scaled by 16 -> amplitude 2^15; Hann
+// bin of an N-point FFT: loadFrame scales it to amplitude 2^15; Hann
 // coherent gain 1/2 and real-sine FFT gain N/2 give |X| = 2^15 * N/4, so
 // power = 2^(26 + 2*log2 N). This is what 0 dBFS means on screen; checked by
 // tests/test_dsp.cpp.
@@ -119,23 +119,45 @@ inline void realFft(int32_t* re, int32_t* im, int log2n) {
   }
 }
 
-// Remove DC from N 12-bit ADC samples, scale by 16, apply the window, and
-// pack even/odd samples into re/im ready for realFft.
-inline void loadFrame(const uint16_t* samples, int log2n, int32_t* re, int32_t* im) {
+// Samples are centred 12-bit ADC values scaled by 2^kSampleFracBits (the
+// decimating filter in decimator.h keeps that much extra resolution), so a
+// full-scale sine has amplitude 2^14.
+constexpr int kSampleFracBits = 3;
+
+// Pre-emphasis y[n] = x[n] - 0.95 x[n-1]: a first-order high-pass that tilts
+// the spectrum up about 6 dB/octave (-26 dB at DC, -7 dB at 1 kHz, +6 dB at
+// Nyquist, with an 18 kHz sample rate) so quiet high frequencies use more of the colour scale.
+constexpr int16_t kPreEmphQ15 = 31130;  // 0.95
+
+// Remove DC from N samples, optionally pre-emphasise, scale to amplitude
+// 2^15 for a full-scale sine, apply the window, and pack even/odd samples
+// into re/im ready for realFft.
+inline void loadFrame(const int16_t* samples, int log2n, int32_t* re, int32_t* im,
+                      bool preEmph = false) {
   const int n = 1 << log2n;
   const int wstep = 1 << (kMaxLog2N - log2n);  // window table decimation
   int32_t sum = 0;
   for (int i = 0; i < n; i++) sum += samples[i];
   const int32_t mean = (sum + n / 2) >> log2n;
+  constexpr int kShift = 4 - kSampleFracBits;
+  int32_t prev = ((int32_t)samples[0] - mean) << kShift;
+  auto sample = [&](int i) {
+    int32_t x = ((int32_t)samples[i] - mean) << kShift;
+    if (!preEmph) return x;
+    const int32_t y = x - mulQ15(prev, kPreEmphQ15);
+    prev = x;
+    return y;
+  };
   for (int i = 0; i < n / 2; i++) {
-    re[i] = mulQ15(((int32_t)samples[2 * i] - mean) << 4, kWindow[2 * i * wstep]);
-    im[i] = mulQ15(((int32_t)samples[2 * i + 1] - mean) << 4, kWindow[(2 * i + 1) * wstep]);
+    re[i] = mulQ15(sample(2 * i), kWindow[2 * i * wstep]);
+    im[i] = mulQ15(sample(2 * i + 1), kWindow[(2 * i + 1) * wstep]);
   }
 }
 
 // Window, transform: N samples in, N/2 bins out in re/im.
-inline void spectrum(const uint16_t* samples, int log2n, int32_t* re, int32_t* im) {
-  loadFrame(samples, log2n, re, im);
+inline void spectrum(const int16_t* samples, int log2n, int32_t* re, int32_t* im,
+                     bool preEmph = false) {
+  loadFrame(samples, log2n, re, im, preEmph);
   realFft(re, im, log2n);
 }
 

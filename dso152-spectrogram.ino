@@ -2,7 +2,9 @@
   DSO152 real-time spectrogram.
 
   Turns a Fnirsi DSO152 pocket scope into a scrolling audio spectrogram.
-  Feed a mic preamp (e.g. a MAX9814 module) into the BNC input.
+  Feed a mic preamp (e.g. a MAX9814 module) into the BNC input. The ADC
+  samples at 288 kHz and a decimating filter brings that down to 18 kHz, so
+  noise above 9 kHz is filtered out rather than aliased into the picture.
 
   Display (portrait): frequency runs left to right, either linear (0 ..
   fs/2) or log (equal width per octave, 62.5 Hz .. fs/2). The newest
@@ -14,6 +16,7 @@
     UP / DOWN    input range (analog gain); status shows full-scale Vpp
     LEFT / RIGHT display top level -/+ 5 dB
     MODE         frequency axis: linear / log
+    MODE (hold)  pre-emphasis on / off (+6 dB/octave tilt, "PE" in status)
     OK           display dynamic range 40 / 60 / 80 dB
     AUTO         hop size (scroll speed) 128 / 256 / 512 samples
     AUTO (hold)  window length 512 / 1024 samples (32 / 64 ms)
@@ -30,19 +33,22 @@
 #include "audio_adc.h"
 
 // ---- settings ----
-constexpr uint32_t kSampleRate = 16000;  // Hz; shows 0 .. 8 kHz
+// Hz after decimation; shows 0 .. 9 kHz. The ADC runs 16x faster (see
+// audio_adc.h for why).
+constexpr uint32_t kSampleRate = 18000;
 constexpr int kWidth = 240;
 constexpr int kHeaderH = 32;             // fixed (non-scrolling) rows at the top
 constexpr int kScreenH = 320;
 constexpr bool kNewestAtBottom = true;   // false: newest at top, scrolls down
 constexpr bool kAcCoupled = true;        // input coupling (no longer on a button)
-constexpr float kLogLoHz = 62.5f;        // log axis: 62.5 Hz .. Nyquist (7 octaves at 16 kHz)
+constexpr float kLogLoHz = 62.5f;        // log axis: 62.5 Hz .. Nyquist (7.2 octaves at 18 kHz)
 
 static const uint16_t kHops[] = {128, 256, 512};
 static const int kDbRanges[] = {40, 60, 80};
 
 static int range = 0;     // most sensitive, "10mV/div": about 0.10 Vpp full scale
 static bool logFreq = true;   // frequency axis: false = linear, true = log
+static bool preEmph = false;  // +6 dB/octave tilt before the FFT
 static int topDb = -50;   // dBFS at the top of the colour scale
 static int dbRangeIdx = 1;
 static int hopIdx = 0;    // index into kHops: 128 samples
@@ -55,13 +61,13 @@ static board::Buttons buttons;
 static audio::Framer framer;
 static uint32_t sampleRate;
 
-static uint16_t samples[spectro::kMaxN];
+static int16_t samples[spectro::kMaxN];
 static int32_t re[spectro::kMaxBins], im[spectro::kMaxBins];
 static uint16_t row[kWidth];
 static spectro::PixelMap pixelMap[kWidth];
 static int scrollLine = kHeaderH;
 
-static uint32_t busyUs = 0, frames = 0, statsStart = 0;
+static uint32_t busyUs = 0, frames = 0, statsStart = 0, isrStart = 0;
 static int loadPct = 0, fps = 0;
 static bool statusDirty = true;
 
@@ -140,8 +146,9 @@ static void displayChanged() {
 static void drawStatus() {
   char s[48];
   const uint32_t cv = (board::fullScaleMvPP(range) + 5) / 10;  // centivolts, rounded
-  snprintf(s, sizeof(s), "In %lu.%02luVpp %s  top%+ddB  rng%ddB   ", (unsigned long)(cv / 100),
-           (unsigned long)(cv % 100), logFreq ? "LOG" : "LIN", topDb, kDbRanges[dbRangeIdx]);
+  snprintf(s, sizeof(s), "In %lu.%02luVpp %s%s top%+ddB rng%ddB   ", (unsigned long)(cv / 100),
+           (unsigned long)(cv % 100), logFreq ? "LOG" : "LIN", preEmph ? " PE" : "   ", topDb,
+           kDbRanges[dbRangeIdx]);
   text(0, 1, s);
   const uint16_t hop = kHops[hopIdx];
   snprintf(s, sizeof(s), "N%d hop%u %3dfps cpu%2d%% drop%lu %s      ", 1 << log2n, hop, fps, loadPct,
@@ -163,7 +170,8 @@ static void handleButtons() {
   if (buttons.pressed(DOWN) && range < kNumRanges - 1) range++, frontEndSet(range, kAcCoupled), statusDirty = true;
   if (buttons.pressed(LEFT) && topDb > -60) topDb -= 5, statusDirty = true;
   if (buttons.pressed(RIGHT) && topDb < 20) topDb += 5, statusDirty = true;
-  if (buttons.pressed(MODE)) logFreq = !logFreq, displayChanged();
+  if (buttons.shortPress(MODE)) logFreq = !logFreq, displayChanged();
+  if (buttons.longPress(MODE)) preEmph = !preEmph, statusDirty = true;
   if (buttons.pressed(OK)) dbRangeIdx = (dbRangeIdx + 1) % 3, statusDirty = true;
   if (buttons.shortPress(AUTO)) hopIdx = (hopIdx + 1) % 3, statusDirty = true;
   if (buttons.longPress(AUTO)) log2n = log2n == 9 ? 10 : 9, displayChanged();
@@ -174,6 +182,7 @@ static void handleButtons() {
   }
   if (buttons.longPress(POWER)) {
     TIM3->CR1 = 0;
+    NVIC_DisableIRQ(DMA1_Channel1_IRQn);
     digitalWrite(LCD_BACKLIGHT, HIGH);  // backlight off
     tft.fillRect(0, 0, kWidth, kScreenH, ST77XX_BLACK);
     GPIOA->BRR = 1u << 0;  // mic supply (PA0) off
@@ -207,7 +216,7 @@ void loop() {
 
   if (framer.next(samples, kHops[hopIdx], 1 << log2n) && !paused) {
     const uint32_t t0 = micros();
-    spectro::spectrum(samples, log2n, re, im);
+    spectro::spectrum(samples, log2n, re, im, preEmph);
     spectro::renderRow(re, im, row, pixelMap, kWidth, topDb, kDbRanges[dbRangeIdx], log2n);
     // The scrolling area shows memory rows from the scroll start onwards,
     // wrapping. Newest at the top: write the row just above the previous one
@@ -225,7 +234,12 @@ void loop() {
   const uint32_t now = millis();
   if (now - statsStart >= 1000) {
     const uint32_t elapsed = now - statsStart;
-    loadPct = (int)(busyUs / (elapsed * 10));
+    // Frame work plus the decimating filter in the DMA interrupt (which also
+    // lands partly inside busyUs, so this slightly over-reads).
+    const uint32_t isr = audio::isrCycles;
+    const uint32_t isrUs = (isr - isrStart) / (SystemCoreClock / 1000000);
+    isrStart = isr;
+    loadPct = (int)((busyUs + isrUs) / (elapsed * 10));
     fps = (int)(frames * 1000 / elapsed);
     busyUs = frames = 0;
     statsStart = now;

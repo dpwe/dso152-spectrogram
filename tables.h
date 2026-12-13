@@ -227,3 +227,13 @@ static const uint16_t kColormap[256] = {
   0xF74D, 0xF76D, 0xF76E, 0xF76E, 0xF78F, 0xF78F, 0xF7B0, 0xF7B0, 0xF7B1, 0xF7D1, 0xF7D2, 0xF7D2,
   0xFFD3, 0xFFF3, 0xFFF4, 0xFFF4,
 };
+
+// Halfband decimators (after the 4:1 CIC), 2:1 each: side taps for offsets
+// +-1, +-3, ... from the centre (whose tap is 1/2), Q15.
+static const int16_t kHalfband1[4] = {
+   10006,  -2370,    674,   -122,
+};
+static const int16_t kHalfband2[16] = {
+   10402,  -3394,   1951,  -1306,    930,   -681,    503,   -370,    270,   -193,    135,    -91,
+      59,    -36,     20,    -12,
+};
